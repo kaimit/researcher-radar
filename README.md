@@ -14,10 +14,17 @@ one email digest with the new posts.
   why each blog matters. Edit this file to add/remove researchers, then run
   `npm run verify-feeds` to validate feeds before deploying.
 - **Daily check** (Vercel cron, 06:30 UTC → `/api/cron/check`):
-  - Blogs with RSS/Atom feeds (29) are parsed properly.
-  - Blogs without feeds (12) are **page-watched**: we diff the set of content
+  - Blogs with RSS/Atom feeds are parsed properly.
+  - Blogs without feeds are **page-watched**: we diff the set of content
     links on the page between checks. 1–3 new links → ingested as posts (title
     fetched from the page); more → a single "new activity" notice.
+  - Researchers whose main outlet is X (`xHandle` in the roster) get their
+    **original tweets tracked** (no replies/RTs, max 5 per digest, no AI
+    summary) via a keyless three-tier pipeline in [src/lib/x.ts](src/lib/x.ts):
+    Twitter's syndication embed API → jina reader → Brave search + fxtwitter.
+    Caveat: these free mirrors lag the live timeline by weeks; truly live
+    tracking needs an [xcancel.com](https://xcancel.com) RSS whitelist (email
+    them the reader ID) or a paid X API tier.
   - A researcher's **first scan is a baseline**: existing posts are ingested as
     backfill and never notified. Only posts discovered on later scans (and
     published within 60 days) trigger email.
