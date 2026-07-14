@@ -42,6 +42,10 @@ export default async function Home() {
   }
 
   const feedCount = RESEARCHERS.filter((r) => r.feeds.length > 0).length;
+  const xOnlyCount = RESEARCHERS.filter(
+    (r) => r.feeds.length === 0 && r.xHandle && r.blogUrl.includes("x.com"),
+  ).length;
+  const pageWatchedCount = RESEARCHERS.length - feedCount - xOnlyCount;
 
   return (
     <main>
@@ -75,7 +79,8 @@ export default async function Home() {
             </span>
             <span>
               <strong className="font-semibold text-ink">{feedCount}</strong>{" "}
-              live feeds · {RESEARCHERS.length - feedCount} page-watched
+              live feeds · {pageWatchedCount} page-watched · {xOnlyCount}{" "}
+              X-tracked
             </span>
             <span>
               <strong className="font-semibold text-ink">{stats.postCount}</strong>{" "}
