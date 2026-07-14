@@ -75,6 +75,11 @@ export default async function DigestsPage() {
                       >
                         {r?.name ?? p.researcherSlug}
                       </span>
+                      {p.kind === "x" && (
+                        <span className="ml-1.5 rounded border border-line px-1 align-middle text-[10px] font-bold text-faint">
+                          X
+                        </span>
+                      )}
                       {p.publishedAt && (
                         <span> · {p.publishedAt.toISOString().slice(0, 10)}</span>
                       )}

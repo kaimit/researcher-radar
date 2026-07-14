@@ -20,6 +20,7 @@ import {
 } from "./feeds";
 import { db, type Db } from "./db";
 import { digests, feedState, posts, subscribers } from "./db/schema";
+import { discoverUserTweets, tweetTitle } from "./x";
 import { summarizePost } from "./ai";
 import {
   digestSubject,
@@ -33,10 +34,13 @@ import {
 const NOTIFY_MAX_AGE_DAYS = 60;
 const MAX_ITEMS_PER_FEED = 30;
 const MAX_AI_SUMMARIES_PER_RUN = 12;
+/** An active poster shouldn't dominate the digest — cap tweets per person per run. */
+const MAX_NOTIFIABLE_TWEETS = 5;
 
 interface NewPost {
   postId: string;
   researcher: Researcher;
+  kind: "blog" | "x";
   title: string;
   url: string;
   publishedAt: Date | null;
@@ -104,30 +108,39 @@ async function checkResearcher(d: Db, r: Researcher): Promise<ResearcherResult> 
   )[0];
   const isFirstScan = !state?.baselinedAt;
 
-  try {
-    const result =
-      r.feeds.length > 0
-        ? await checkViaFeeds(d, r, isFirstScan)
-        : await checkViaPage(d, r, isFirstScan, state?.pageLinks ?? null);
+  // A researcher can have several sources: feeds OR a watched page, plus an
+  // optional X account. X-only entries (x.com blogUrl, no feeds) skip
+  // page-watching — there's nothing to diff on x.com without JS.
+  const watchTarget = r.pageUrl ?? r.blogUrl;
+  const xOnly =
+    Boolean(r.xHandle) && r.feeds.length === 0 && /(?:^|\/\/)(?:www\.)?x\.com/.test(watchTarget);
+  const sources: Array<() => Promise<ModeResult>> = [];
+  if (r.feeds.length > 0) {
+    sources.push(() => checkViaFeeds(d, r, isFirstScan));
+  } else if (!xOnly) {
+    sources.push(() => checkViaPage(d, r, isFirstScan, state?.pageLinks ?? null));
+  }
+  if (r.xHandle) {
+    sources.push(() => checkViaX(d, r, isFirstScan));
+  }
 
-    await upsertState(d, r.slug, {
-      lastCheckedAt: new Date(),
-      lastOkAt: new Date(),
-      lastStatus: "ok",
-      lastError: null,
-      baselinedAt: state?.baselinedAt ?? new Date(),
-      ...(result.pageHash !== undefined ? { pageHash: result.pageHash } : {}),
-      ...(result.pageLinks !== undefined ? { pageLinks: result.pageLinks } : {}),
-    });
+  const outcomes = await Promise.all(
+    sources.map((run) =>
+      run().then(
+        (value) => ({ ok: true as const, value }),
+        (err) => ({
+          ok: false as const,
+          error: err instanceof Error ? err.message : String(err),
+        }),
+      ),
+    ),
+  );
 
-    return {
-      slug: r.slug,
-      ok: true,
-      ingested: result.ingested,
-      notifiable: result.notifiable,
-    };
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
+  const succeeded = outcomes.filter((o) => o.ok);
+  const errors = outcomes.filter((o) => !o.ok).map((o) => o.error);
+
+  if (succeeded.length === 0) {
+    const msg = errors.join("; ") || "all sources failed";
     await upsertState(d, r.slug, {
       lastCheckedAt: new Date(),
       lastStatus: "error",
@@ -135,6 +148,32 @@ async function checkResearcher(d: Db, r: Researcher): Promise<ResearcherResult> 
     }).catch(() => {});
     return { slug: r.slug, ok: false, error: msg, ingested: 0, notifiable: [] };
   }
+
+  const merged: ModeResult = {
+    ingested: succeeded.reduce((n, o) => n + o.value.ingested, 0),
+    notifiable: succeeded.flatMap((o) => o.value.notifiable),
+    pageHash: succeeded.find((o) => o.value.pageHash !== undefined)?.value.pageHash,
+    pageLinks: succeeded.find((o) => o.value.pageLinks !== undefined)?.value.pageLinks,
+  };
+
+  await upsertState(d, r.slug, {
+    lastCheckedAt: new Date(),
+    lastOkAt: new Date(),
+    lastStatus: "ok",
+    // Partial source failures (e.g. X hiccup while the blog is fine) are
+    // recorded without failing the researcher.
+    lastError: errors.length ? errors.join("; ").slice(0, 500) : null,
+    baselinedAt: state?.baselinedAt ?? new Date(),
+    ...(merged.pageHash !== undefined ? { pageHash: merged.pageHash } : {}),
+    ...(merged.pageLinks !== undefined ? { pageLinks: merged.pageLinks } : {}),
+  });
+
+  return {
+    slug: r.slug,
+    ok: true,
+    ingested: merged.ingested,
+    notifiable: merged.notifiable,
+  };
 }
 
 /** What one researcher's scan produced, regardless of mode. */
@@ -196,6 +235,66 @@ async function checkViaFeeds(
         .map((p) => ({
           postId: p.id,
           researcher: r,
+          kind: "blog" as const,
+          title: p.title,
+          url: p.url,
+          publishedAt: p.publishedAt,
+          excerpt: p.excerpt,
+        }));
+
+  return { ingested: inserted.length, notifiable };
+}
+
+/**
+ * X posts via Brave discovery + fxtwitter full text (see lib/x.ts). New
+ * tweets are capped at MAX_NOTIFIABLE_TWEETS per run for the digest; the
+ * rest are still ingested and shown on the site.
+ */
+async function checkViaX(
+  d: Db,
+  r: Researcher,
+  isFirstScan: boolean,
+): Promise<ModeResult> {
+  const tweets = await discoverUserTweets(r.xHandle!);
+  // A quiet week on X (or nothing freshly indexed) is normal, not an error.
+  if (tweets.length === 0) return { ingested: 0, notifiable: [] };
+
+  const inserted = await d
+    .insert(posts)
+    .values(
+      tweets.map((t) => ({
+        researcherSlug: r.slug,
+        kind: "x",
+        title: tweetTitle(t.text),
+        url: t.url,
+        publishedAt: t.publishedAt,
+        excerpt: t.text.length > 300 ? t.text.slice(0, 299) + "…" : t.text,
+        isBackfill: isFirstScan,
+      })),
+    )
+    .onConflictDoNothing({ target: posts.url })
+    .returning({
+      id: posts.id,
+      url: posts.url,
+      title: posts.title,
+      publishedAt: posts.publishedAt,
+      excerpt: posts.excerpt,
+    });
+
+  const cutoff = Date.now() - NOTIFY_MAX_AGE_DAYS * 24 * 60 * 60 * 1000;
+  const notifiable: NewPost[] = isFirstScan
+    ? []
+    : inserted
+        .filter((p) => p.publishedAt == null || p.publishedAt.getTime() >= cutoff)
+        .sort(
+          (a, b) =>
+            (b.publishedAt?.getTime() ?? 0) - (a.publishedAt?.getTime() ?? 0),
+        )
+        .slice(0, MAX_NOTIFIABLE_TWEETS)
+        .map((p) => ({
+          postId: p.id,
+          researcher: r,
+          kind: "x" as const,
           title: p.title,
           url: p.url,
           publishedAt: p.publishedAt,
@@ -269,6 +368,7 @@ async function checkViaPage(
         notifiable.push({
           postId: inserted[0].id,
           researcher: r,
+          kind: "blog",
           title,
           url: link,
           publishedAt: new Date(),
@@ -298,6 +398,7 @@ async function checkViaPage(
       notifiable.push({
         postId: inserted[0].id,
         researcher: r,
+        kind: "blog",
         title: `New activity on ${r.blogName}`,
         url: r.blogUrl,
         publishedAt: new Date(),
@@ -326,10 +427,10 @@ async function buildAndSendDigest(
   d: Db,
   newPosts: NewPost[],
 ): Promise<NonNullable<CheckSummary["digest"]>> {
-  // Best-effort AI summaries for the first N posts ("new activity" pseudo-
-  // posts point at a whole blog rather than an article — skip those).
+  // Best-effort AI summaries for the first N posts. Tweets are their own
+  // summary, and "new activity" pseudo-posts point at a whole blog — skip both.
   const summarizable = newPosts
-    .filter((p) => !p.url.includes("#update-"))
+    .filter((p) => p.kind !== "x" && !p.url.includes("#update-"))
     .slice(0, MAX_AI_SUMMARIES_PER_RUN);
   const summaries = await mapWithConcurrency(summarizable, 3, async (p) => ({
     postId: p.postId,
@@ -351,10 +452,16 @@ async function buildAndSendDigest(
   const emailPosts: DigestEmailPost[] = newPosts.map((p) => ({
     researcherName: p.researcher.name,
     affiliation: p.researcher.affiliation,
+    kind: p.kind,
+    xHandle: p.researcher.xHandle,
     title: p.title,
     url: p.url,
     publishedAt: p.publishedAt,
-    blurb: summaryByPost.get(p.postId) ?? p.excerpt,
+    // A tweet's text is already in the title; don't repeat it as a blurb.
+    blurb:
+      p.kind === "x" && p.excerpt === p.title
+        ? ""
+        : (summaryByPost.get(p.postId) ?? p.excerpt),
   }));
   const subject = digestSubject(emailPosts);
 

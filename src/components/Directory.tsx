@@ -127,13 +127,17 @@ export default function Directory({
                 </h3>
                 <span
                   title={
-                    r.feeds.length > 0
-                      ? "Tracked via RSS/Atom feed"
-                      : "No feed — tracked by daily page diff"
+                    r.feeds.length === 0 && r.xHandle && r.blogUrl.includes("x.com")
+                      ? "Tracked via their X posts"
+                      : r.feeds.length > 0
+                        ? "Tracked via RSS/Atom feed"
+                        : "No feed — tracked by daily page diff"
                   }
                   className="mt-0.5 shrink-0 text-faint"
                 >
-                  {r.feeds.length > 0 ? (
+                  {r.feeds.length === 0 && r.xHandle && r.blogUrl.includes("x.com") ? (
+                    <span className="text-[13px] font-bold leading-none">𝕏</span>
+                  ) : r.feeds.length > 0 ? (
                     <Rss className="h-3.5 w-3.5" />
                   ) : (
                     <Eye className="h-3.5 w-3.5" />
@@ -154,15 +158,28 @@ export default function Directory({
               </p>
 
               <div className="mt-auto space-y-2 border-t border-line pt-3">
-                <a
-                  href={r.blogUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex items-center gap-1.5 text-[13px] font-medium text-ink transition hover:text-accent"
-                >
-                  {r.blogName}
-                  <ExternalLink className="h-3 w-3" />
-                </a>
+                <span className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                  <a
+                    href={r.blogUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1.5 text-[13px] font-medium text-ink transition hover:text-accent"
+                  >
+                    {r.blogName}
+                    <ExternalLink className="h-3 w-3" />
+                  </a>
+                  {r.xHandle && !r.blogUrl.includes("x.com") && (
+                    <a
+                      href={`https://x.com/${r.xHandle}`}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      title="X posts also tracked"
+                      className="text-[12px] text-faint transition hover:text-ink"
+                    >
+                      𝕏 @{r.xHandle}
+                    </a>
+                  )}
+                </span>
                 {lp && (
                   <p className="text-[12.5px] leading-snug text-faint">
                     Latest:{" "}

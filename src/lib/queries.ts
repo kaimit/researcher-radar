@@ -5,6 +5,7 @@ import { digests, feedState, posts, subscribers } from "./db/schema";
 export interface PostRow {
   id: string;
   researcherSlug: string;
+  kind: string;
   title: string;
   url: string;
   publishedAt: Date | null;
@@ -21,6 +22,7 @@ export async function getLatestPosts(limit: number): Promise<PostRow[]> {
     .select({
       id: posts.id,
       researcherSlug: posts.researcherSlug,
+      kind: posts.kind,
       title: posts.title,
       url: posts.url,
       publishedAt: posts.publishedAt,

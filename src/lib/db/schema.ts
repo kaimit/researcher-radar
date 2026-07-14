@@ -14,6 +14,8 @@ import {
 export const posts = pgTable("rr_posts", {
   id: uuid("id").primaryKey().defaultRandom(),
   researcherSlug: text("researcher_slug").notNull(),
+  /** "blog" for articles/page-watch finds, "x" for tweets. */
+  kind: text("kind").notNull().default("blog"),
   title: text("title").notNull(),
   url: text("url").notNull().unique(),
   publishedAt: timestamp("published_at", { withTimezone: true }),

@@ -113,6 +113,11 @@ export default async function Home() {
                       >
                         {r?.name ?? p.researcherSlug}
                       </span>
+                      {p.kind === "x" && (
+                        <span className="ml-1.5 rounded border border-line px-1 align-middle text-[10px] font-bold text-faint">
+                          X
+                        </span>
+                      )}
                       {p.publishedAt && (
                         <span> · {p.publishedAt.toISOString().slice(0, 10)}</span>
                       )}
@@ -151,8 +156,10 @@ export default async function Home() {
           <h2 className="mb-1 text-xl font-bold tracking-tight">The directory</h2>
           <p className="mb-6 text-[14px] text-mute">
             Solid badge = current staff · outlined = alumni. The{" "}
-            <Rss className="inline h-3 w-3" /> icon means we track a real feed;{" "}
-            the eye means the blog has no feed, so we diff the page daily.
+            <Rss className="inline h-3 w-3" /> icon means we track a real feed;
+            the eye means the blog has no feed, so we diff the page daily;{" "}
+            <span className="font-bold">𝕏</span> means we track their X posts
+            (via search discovery, so only tweets with some reach show up).
           </p>
           <Directory researchers={RESEARCHERS} latest={latest} />
         </div>

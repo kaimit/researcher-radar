@@ -31,8 +31,9 @@ export async function GET() {
       const author = r ? `${r.name} (${r.affiliation})` : p.researcherSlug;
       const date = (p.publishedAt ?? p.firstSeenAt).toUTCString();
       const blurb = p.summary || p.excerpt || "";
+      const label = p.kind === "x" ? " on X" : "";
       return `    <item>
-      <title>${esc(`${r?.name ?? p.researcherSlug}: ${p.title}`)}</title>
+      <title>${esc(`${r?.name ?? p.researcherSlug}${label}: ${p.title}`)}</title>
       <link>${esc(p.url)}</link>
       <guid isPermaLink="false">${esc(p.url)}</guid>
       <pubDate>${date}</pubDate>

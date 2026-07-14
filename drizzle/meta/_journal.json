@@ -15,6 +15,13 @@
       "when": 1784035275259,
       "tag": "0001_flowery_moondragon",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1784047942085,
+      "tag": "0002_misty_marrow",
+      "breakpoints": true
     }
   ]
 }

@@ -109,6 +109,9 @@ const S = {
 export interface DigestEmailPost {
   researcherName: string;
   affiliation: string;
+  /** "blog" or "x" — tweets get a compact treatment. */
+  kind?: string;
+  xHandle?: string;
   title: string;
   url: string;
   publishedAt: Date | null;
@@ -142,17 +145,25 @@ export function renderDigestHtml(posts: DigestEmailPost[]): string {
           const date = p.publishedAt
             ? p.publishedAt.toISOString().slice(0, 10)
             : "";
+          const xTag =
+            p.kind === "x"
+              ? `<span style="display:inline-block;border:1px solid #d5d3cb;border-radius:4px;padding:0 5px;font-size:10px;font-weight:700;color:#8a877d;margin-right:6px;vertical-align:1px;">X</span>`
+              : "";
           return `
             <div style="margin:0 0 14px;">
-              <a href="${escapeAttr(p.url)}" style="${S.postTitle}">${escapeHtml(p.title)}</a>
+              ${xTag}<a href="${escapeAttr(p.url)}" style="${S.postTitle}">${escapeHtml(p.title)}</a>
               <p style="${S.meta}">${date}</p>
               ${p.blurb ? `<p style="${S.body}">${escapeHtml(p.blurb)}</p>` : ""}
             </div>`;
         })
         .join("");
+      const handle =
+        ps[0].kind === "x" && ps[0].xHandle
+          ? ` · <a href="https://x.com/${escapeAttr(ps[0].xHandle)}" style="${S.link}">@${escapeHtml(ps[0].xHandle)}</a>`
+          : "";
       return `
         <p style="${S.who}">${escapeHtml(name)}</p>
-        <p style="${S.aff}">${escapeHtml(ps[0].affiliation)}</p>
+        <p style="${S.aff}">${escapeHtml(ps[0].affiliation)}${handle}</p>
         ${items}`;
     })
     .join(`<hr style="${S.hr}">`);
