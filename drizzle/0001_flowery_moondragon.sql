@@ -1,0 +1,1 @@
+ALTER TABLE "rr_feed_state" ADD COLUMN "page_links" text;
