@@ -5,9 +5,12 @@ a site-origin CORS rule (including static/404 responses that use the Vercel
 project routing rules), and disables Next.js's X-Powered-By header. It does
 not disable the Vercel platform's reserved Server header.
 
-Before release, configure a monitored public SECURITY_CONTACT_EMAIL and a
-UTC SECURITY_TXT_EXPIRES at most one year ahead. The well-known URL returns
-404 deliberately when the contact is missing/invalid or the expiry has passed.
+The site has a confirmed public reporting mailbox and an explicit default
+expiry (2027-12-01 UTC). No deployment settings are required. If the mailbox
+or expiry changes, update the route defaults in a PR, or override them with
+SECURITY_CONTACT_EMAIL and SECURITY_TXT_EXPIRES. Review the contact and renew
+the expiry before it lapses; use a UTC timestamp no more than one year ahead.
+The well-known URL returns 404 for invalid values or expired metadata.
 
 Verify against a deployment, not only the source configuration:
 - Fetch / and /digests twice. Confirm 200, exactly one CSP, different script
