@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import Link from "next/link";
+import { connection } from "next/server";
 import { Radar, Rss } from "lucide-react";
 import "./globals.css";
 
@@ -9,9 +10,11 @@ export const metadata: Metadata = {
     "A curated directory of personal blogs from OpenAI and Anthropic researchers, current and former. Checked daily; subscribers get an email when someone publishes.",
 };
 
-export default function RootLayout({
+export default async function RootLayout({
   children,
 }: Readonly<{ children: React.ReactNode }>) {
+  // The framework needs a per-request CSP nonce, so HTML cannot be prerendered.
+  await connection();
   return (
     <html lang="en">
       <body className="min-h-screen">
