@@ -8,6 +8,7 @@
 // NOTIFY_MAX_AGE_DAYS (guards against feed glitches resurfacing archives).
 
 import { eq, inArray } from "drizzle-orm";
+import { canonicalAlignmentUrl, planAlignmentWatch, readAlignmentSnapshot } from "./alignment-watch";
 import { RESEARCHERS, type Researcher } from "./researchers";
 import {
   extractLinks,
@@ -16,6 +17,7 @@ import {
   fetchTitleAndDescription,
   mapWithConcurrency,
   sha256Hex,
+  stripHtml,
   type FeedItem,
 } from "./feeds";
 import { db, type Db } from "./db";
@@ -316,6 +318,10 @@ async function checkViaPage(
   isFirstScan: boolean,
   prevLinksJson: string | null,
 ): Promise<ModeResult> {
+  if (r.slug === "anthropic-alignment") {
+    return checkAlignmentPages(d, r, isFirstScan, prevLinksJson);
+  }
+
   const page = r.pageUrl ?? r.blogUrl;
   const res = await fetchPageHtml(page);
   if (!res.ok) throw new Error(`${page}: ${res.error}`);
@@ -408,6 +414,45 @@ async function checkViaPage(
   }
 
   return { ingested, notifiable, pageHash, pageLinks };
+}
+
+/** Use only verified content cards from both Anthropic Alignment Blog indexes. */
+async function checkAlignmentPages(
+  d: Db,
+  r: Researcher,
+  isFirstScan: boolean,
+  prevLinksJson: string | null,
+): Promise<ModeResult> {
+  const cards = await readAlignmentSnapshot(fetchPageHtml, stripHtml);
+  const { links, candidates } = planAlignmentWatch(
+    cards, prevLinksJson, isFirstScan, Date.now(), NOTIFY_MAX_AGE_DAYS,
+  );
+  const pageLinks = JSON.stringify(links);
+  const pageHash = await sha256Hex(pageLinks);
+  const notifiable: NewPost[] = [];
+
+  if (candidates.length) {
+    // Check legacy URLs too: an older scan might have stored a URL variant.
+    const existing = await d.select({ url: posts.url }).from(posts)
+      .where(eq(posts.researcherSlug, r.slug));
+    const recorded = new Set(existing.map(({ url }) => canonicalAlignmentUrl(url)));
+    for (const item of candidates) {
+      if (recorded.has(item.url)) continue;
+      const meta = await fetchTitleAndDescription(item.url);
+      const excerpt = meta.description;
+      const [inserted] = await d.insert(posts).values({
+        researcherSlug: r.slug,
+        ...item,
+        excerpt,
+        isBackfill: false,
+      }).onConflictDoNothing({ target: posts.url }).returning({ id: posts.id });
+      if (inserted) {
+        notifiable.push({ postId: inserted.id, researcher: r, kind: "blog", ...item, excerpt });
+      }
+    }
+  }
+
+  return { ingested: notifiable.length, notifiable, pageHash, pageLinks };
 }
 
 async function upsertState(
