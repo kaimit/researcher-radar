@@ -1,6 +1,4 @@
-import { desc, eq, inArray, sql } from "drizzle-orm";
-import { db } from "./db";
-import { digests, feedState, posts, subscribers } from "./db/schema";
+import { maxDate, readTable, type Post } from "./store";
 
 export interface PostRow {
   id: string;
@@ -15,25 +13,30 @@ export interface PostRow {
   isBackfill: boolean;
 }
 
+function toRow(p: Post): PostRow {
+  return {
+    id: p.id,
+    researcherSlug: p.researcherSlug,
+    kind: p.kind,
+    title: p.title,
+    url: p.url,
+    publishedAt: p.publishedAt,
+    firstSeenAt: p.firstSeenAt,
+    excerpt: p.excerpt,
+    summary: p.summary,
+    isBackfill: p.isBackfill,
+  };
+}
+
+const sortTime = (p: Post) => (p.publishedAt ?? p.firstSeenAt).getTime();
+
 /** Posts ordered newest-first by published date (fallback: first seen). */
 export async function getLatestPosts(limit: number): Promise<PostRow[]> {
-  const d = await db();
-  return d
-    .select({
-      id: posts.id,
-      researcherSlug: posts.researcherSlug,
-      kind: posts.kind,
-      title: posts.title,
-      url: posts.url,
-      publishedAt: posts.publishedAt,
-      firstSeenAt: posts.firstSeenAt,
-      excerpt: posts.excerpt,
-      summary: posts.summary,
-      isBackfill: posts.isBackfill,
-    })
-    .from(posts)
-    .orderBy(desc(sql`coalesce(${posts.publishedAt}, ${posts.firstSeenAt})`))
-    .limit(limit);
+  const all = await readTable("posts");
+  return all
+    .sort((a, b) => sortTime(b) - sortTime(a))
+    .slice(0, limit)
+    .map(toRow);
 }
 
 /** Newest tracked post per researcher, for the directory cards. */
@@ -62,21 +65,15 @@ export async function getStats(): Promise<{
   subscriberCount: number;
   lastCheckedAt: Date | null;
 }> {
-  const d = await db();
-  const [postCount] = await d
-    .select({ n: sql<number>`count(*)::int` })
-    .from(posts);
-  const [subCount] = await d
-    .select({ n: sql<number>`count(*)::int` })
-    .from(subscribers)
-    .where(eq(subscribers.active, true));
-  const [checked] = await d
-    .select({ t: sql<string | null>`max(${feedState.lastCheckedAt})` })
-    .from(feedState);
+  const [posts, subscribers, feedState] = await Promise.all([
+    readTable("posts"),
+    readTable("subscribers"),
+    readTable("feed_state"),
+  ]);
   return {
-    postCount: postCount?.n ?? 0,
-    subscriberCount: subCount?.n ?? 0,
-    lastCheckedAt: checked?.t ? new Date(checked.t) : null,
+    postCount: posts.length,
+    subscriberCount: subscribers.filter((s) => s.active).length,
+    lastCheckedAt: maxDate(feedState.map((s) => s.lastCheckedAt)),
   };
 }
 
@@ -91,23 +88,17 @@ export interface DigestWithPosts {
 }
 
 export async function getDigests(limit: number): Promise<DigestWithPosts[]> {
-  const d = await db();
-  const rows = await d
-    .select()
-    .from(digests)
-    .orderBy(desc(digests.createdAt))
-    .limit(limit);
+  const [digests, posts] = await Promise.all([
+    readTable("digests"),
+    readTable("posts"),
+  ]);
+  const rows = digests
+    .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime())
+    .slice(0, limit);
   if (rows.length === 0) return [];
 
-  const digestPosts = await d
-    .select()
-    .from(posts)
-    .where(
-      inArray(
-        posts.digestId,
-        rows.map((r) => r.id),
-      ),
-    );
+  const ids = new Set(rows.map((r) => r.id));
+  const digestPosts = posts.filter((p) => p.digestId && ids.has(p.digestId));
   return rows.map((r) => ({
     id: r.id,
     createdAt: r.createdAt,
@@ -115,6 +106,6 @@ export async function getDigests(limit: number): Promise<DigestWithPosts[]> {
     postCount: r.postCount,
     status: r.status,
     sentCount: r.sentCount,
-    posts: digestPosts.filter((p) => p.digestId === r.id),
+    posts: digestPosts.filter((p) => p.digestId === r.id).map(toRow),
   }));
 }

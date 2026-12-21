@@ -36,15 +36,15 @@ one email digest with the new posts.
 
 ## Stack
 
-Next.js 16 · Tailwind 4 · Drizzle ORM · Neon Postgres (prod, `rr_`-prefixed
-tables in the shared instance) / PGlite (local dev, zero setup) · Resend ·
+Next.js 16 · Tailwind 4 · Volcengine TOS (prod: one JSON document per table in a
+private bucket) / local JSON files under `.data/store/` (dev, zero setup) · Resend ·
 Anthropic API (claude-haiku summaries).
 
 ## Env vars (see .env.example)
 
 | Var | Required | Notes |
 | --- | --- | --- |
-| `DATABASE_URL` | prod only | local dev uses embedded PGlite |
+| `TOS_BUCKET`, `TOS_ENDPOINT`, `TOS_REGION`, `TOS_PREFIX`, `TOS_ACCESS_KEY`, `TOS_SECRET_KEY` | prod only | local dev stores JSON under `.data/store/` |
 | `CRON_SECRET` | prod | Vercel cron auth; manual runs: `/api/cron/check?key=…` |
 | `ANTHROPIC_API_KEY` | optional | enables AI summaries in digests |
 | `RESEND_API_KEY` | **for email** | without it digests are recorded but not sent (`email_disabled`) |
@@ -82,12 +82,10 @@ keep being recorded on `/digests`. Upgrade to option A any time by adding
 npm install
 npm run dev            # http://localhost:3400 via workspace launch.json (or default port)
 npm run verify-feeds   # validate every roster feed / watched page
-npm run db:generate    # regenerate SQL after schema changes
 ```
 
-To apply schema changes to the shared production DB, run the generated SQL in
-`drizzle/` manually (don't `drizzle-kit push` against the shared instance — it
-would try to reconcile the other apps' tables).
+Data lives in `posts.json`, `subscribers.json`, `digests.json` and
+`feed_state.json` (see `src/lib/store.ts`); there is no schema migration step.
 
 ## Operational notes
 

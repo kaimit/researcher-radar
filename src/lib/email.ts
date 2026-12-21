@@ -1,14 +1,14 @@
-// Email delivery via Resend's REST API (no SDK needed).
+// Email delivery. See ./mail.ts for how mail goes out (the Gmail relay or plain SMTP).
 //
-// Configuration:
-//   RESEND_API_KEY — enables sending. Absent → digests are still recorded in
-//                    the DB and shown on /digests, but no email goes out.
-//   EMAIL_FROM     — verified sender, e.g. "Researcher Radar <radar@yourdomain.com>".
-//                    Falls back to Resend's onboarding sender, which can only
-//                    deliver to the Resend account owner's own address.
+// Absent mail config -> digests are still recorded and shown on /digests,
+// but no email goes out.
+//   EMAIL_FROM — sender, e.g. "Researcher Radar <radar@yourdomain.com>". Through the
+//                Gmail relay only the display name is used.
+
+import { mailEnabled, sendMail } from "./mail";
 
 export function emailEnabled(): boolean {
-  return Boolean(process.env.RESEND_API_KEY);
+  return mailEnabled();
 }
 
 export function siteUrl(): string {
@@ -19,7 +19,7 @@ export function siteUrl(): string {
 }
 
 function fromAddress(): string {
-  return process.env.EMAIL_FROM ?? "Researcher Radar <onboarding@resend.dev>";
+  return process.env.EMAIL_FROM ?? process.env.SMTP_USER ?? "";
 }
 
 interface OutgoingEmail {
@@ -29,63 +29,30 @@ interface OutgoingEmail {
   headers?: Record<string, string>;
 }
 
-function chunk<T>(arr: T[], size: number): T[][] {
-  const out: T[][] = [];
-  for (let i = 0; i < arr.length; i += size) out.push(arr.slice(i, i + size));
-  return out;
-}
+// Each email goes out once; a few at a time keeps a daily digest well inside the request
+// timeout when every message crosses to the mail relay and back.
+const PARALLEL_SENDS = 4;
 
-async function resendPost(path: string, body: unknown): Promise<void> {
-  const res = await fetch(`https://api.resend.com${path}`, {
-    method: "POST",
-    headers: {
-      authorization: `Bearer ${process.env.RESEND_API_KEY}`,
-      "content-type": "application/json",
-    },
-    body: JSON.stringify(body),
-  });
-  if (!res.ok) {
-    const text = await res.text().catch(() => "");
-    throw new Error(`Resend ${res.status}: ${text.slice(0, 300)}`);
-  }
-}
-
-function toPayload(e: OutgoingEmail) {
-  return {
-    from: fromAddress(),
-    to: [e.to],
-    subject: e.subject,
-    html: e.html,
-    headers: e.headers,
-  };
-}
-
-/** Send emails in batches of 50. Returns how many were accepted and the first error. */
+/** Sends each email on its own. Returns how many were accepted and the first error. */
 export async function sendEmails(
   emails: OutgoingEmail[],
 ): Promise<{ sent: number; error?: string }> {
   let sent = 0;
   let firstError: string | undefined;
-  for (const batch of chunk(emails, 50)) {
-    try {
-      await resendPost("/emails/batch", batch.map(toPayload));
-      sent += batch.length;
-    } catch {
-      // The batch endpoint rejects all-or-nothing, so one bad recipient (e.g.
-      // the resend.dev test sender only delivers to the account owner) would
-      // otherwise sink everyone. Retry individually, spaced under Resend's
-      // ~2 req/s rate limit.
-      for (const e of batch) {
-        try {
-          await resendPost("/emails", toPayload(e));
-          sent++;
-        } catch (err) {
-          firstError ??= err instanceof Error ? err.message : String(err);
-        }
-        await new Promise((r) => setTimeout(r, 600));
+  let next = 0;
+  const from = fromAddress();
+  const worker = async () => {
+    while (next < emails.length) {
+      const e = emails[next++];
+      try {
+        await sendMail({ from, to: e.to, subject: e.subject, html: e.html, headers: e.headers });
+        sent++;
+      } catch (err) {
+        firstError ??= err instanceof Error ? err.message : String(err);
       }
     }
-  }
+  };
+  await Promise.all(Array.from({ length: Math.min(PARALLEL_SENDS, emails.length) }, worker));
   return { sent, error: firstError };
 }
 

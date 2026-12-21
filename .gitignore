@@ -11,3 +11,4 @@ next-env.d.ts
 !.env.example
 .env.pull
 .cron-secret-local
+.vefaas/

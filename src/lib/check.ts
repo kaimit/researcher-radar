@@ -7,7 +7,6 @@
 // discovered on later scans notify, and only if published within
 // NOTIFY_MAX_AGE_DAYS (guards against feed glitches resurfacing archives).
 
-import { eq, inArray } from "drizzle-orm";
 import { canonicalAlignmentUrl, planAlignmentWatch, readAlignmentSnapshot } from "./alignment-watch";
 import { RESEARCHERS, type Researcher } from "./researchers";
 import {
@@ -20,8 +19,15 @@ import {
   stripHtml,
   type FeedItem,
 } from "./feeds";
-import { db, type Db } from "./db";
-import { digests, feedState, posts, subscribers } from "./db/schema";
+import {
+  newId,
+  readTable,
+  saveTable,
+  updateTable,
+  type Digest,
+  type FeedState,
+  type Post,
+} from "./store";
 import { discoverUserTweets, tweetTitle } from "./x";
 import { summarizePost } from "./ai";
 import {
@@ -74,18 +80,73 @@ export interface CheckSummary {
   };
 }
 
+// ── In-memory working set ────────────────────────────────────────────────────
+// The check loads posts and feed state once, mutates them in memory (all
+// mutations are synchronous, so the concurrent per-researcher scans can't
+// interleave mid-update), and saves both tables when the scans finish.
+
+interface Session {
+  posts: Post[];
+  byUrl: Map<string, Post>;
+  feedState: Map<string, FeedState>;
+}
+
+async function openSession(): Promise<Session> {
+  const [posts, states] = await Promise.all([
+    readTable("posts", { fresh: true }),
+    readTable("feed_state", { fresh: true }),
+  ]);
+  return {
+    posts,
+    byUrl: new Map(posts.map((p) => [p.url, p])),
+    feedState: new Map(states.map((s) => [s.slug, s])),
+  };
+}
+
+async function saveSession(s: Session): Promise<void> {
+  await Promise.all([
+    saveTable("posts", s.posts),
+    saveTable("feed_state", [...s.feedState.values()]),
+  ]);
+}
+
+type NewPostValues = Pick<Post, "researcherSlug" | "title" | "url"> &
+  Partial<Pick<Post, "kind" | "publishedAt" | "excerpt" | "isBackfill">>;
+
+/** Insert unless the URL is already known; returns the new row or null. */
+function insertPost(s: Session, v: NewPostValues): Post | null {
+  if (s.byUrl.has(v.url)) return null;
+  const row: Post = {
+    id: newId(),
+    researcherSlug: v.researcherSlug,
+    kind: v.kind ?? "blog",
+    title: v.title,
+    url: v.url,
+    publishedAt: v.publishedAt ?? null,
+    excerpt: v.excerpt ?? "",
+    summary: null,
+    isBackfill: v.isBackfill ?? false,
+    firstSeenAt: new Date(),
+    digestId: null,
+  };
+  s.posts.push(row);
+  s.byUrl.set(row.url, row);
+  return row;
+}
+
 export async function runCheck(trigger: "cron" | "manual"): Promise<CheckSummary> {
   const started = Date.now();
-  const d = await db();
+  const s = await openSession();
 
   const results = await mapWithConcurrency(RESEARCHERS, 6, (r) =>
-    checkResearcher(d, r),
+    checkResearcher(s, r),
   );
+  await saveSession(s);
 
   const notifiable = results.flatMap((r) => r.notifiable);
   let digest: CheckSummary["digest"] = null;
   if (notifiable.length > 0) {
-    digest = await buildAndSendDigest(d, notifiable);
+    digest = await buildAndSendDigest(s, notifiable);
   }
 
   return {
@@ -104,10 +165,8 @@ export async function runCheck(trigger: "cron" | "manual"): Promise<CheckSummary
 
 // ── Per-researcher check ─────────────────────────────────────────────────────
 
-async function checkResearcher(d: Db, r: Researcher): Promise<ResearcherResult> {
-  const state = (
-    await d.select().from(feedState).where(eq(feedState.slug, r.slug)).limit(1)
-  )[0];
+async function checkResearcher(s: Session, r: Researcher): Promise<ResearcherResult> {
+  const state = s.feedState.get(r.slug);
   const isFirstScan = !state?.baselinedAt;
 
   // A researcher can have several sources: feeds OR a watched page, plus an
@@ -118,12 +177,12 @@ async function checkResearcher(d: Db, r: Researcher): Promise<ResearcherResult> 
     Boolean(r.xHandle) && r.feeds.length === 0 && /(?:^|\/\/)(?:www\.)?x\.com/.test(watchTarget);
   const sources: Array<() => Promise<ModeResult>> = [];
   if (r.feeds.length > 0) {
-    sources.push(() => checkViaFeeds(d, r, isFirstScan));
+    sources.push(() => checkViaFeeds(s, r, isFirstScan));
   } else if (!xOnly) {
-    sources.push(() => checkViaPage(d, r, isFirstScan, state?.pageLinks ?? null));
+    sources.push(() => checkViaPage(s, r, isFirstScan, state?.pageLinks ?? null));
   }
   if (r.xHandle) {
-    sources.push(() => checkViaX(d, r, isFirstScan));
+    sources.push(() => checkViaX(s, r, isFirstScan));
   }
 
   const outcomes = await Promise.all(
@@ -143,11 +202,11 @@ async function checkResearcher(d: Db, r: Researcher): Promise<ResearcherResult> 
 
   if (succeeded.length === 0) {
     const msg = errors.join("; ") || "all sources failed";
-    await upsertState(d, r.slug, {
+    upsertState(s, r.slug, {
       lastCheckedAt: new Date(),
       lastStatus: "error",
       lastError: msg.slice(0, 500),
-    }).catch(() => {});
+    });
     return { slug: r.slug, ok: false, error: msg, ingested: 0, notifiable: [] };
   }
 
@@ -158,7 +217,7 @@ async function checkResearcher(d: Db, r: Researcher): Promise<ResearcherResult> 
     pageLinks: succeeded.find((o) => o.value.pageLinks !== undefined)?.value.pageLinks,
   };
 
-  await upsertState(d, r.slug, {
+  upsertState(s, r.slug, {
     lastCheckedAt: new Date(),
     lastOkAt: new Date(),
     lastStatus: "ok",
@@ -187,7 +246,7 @@ interface ModeResult {
 }
 
 async function checkViaFeeds(
-  d: Db,
+  s: Session,
   r: Researcher,
   isFirstScan: boolean,
 ): Promise<ModeResult> {
@@ -208,26 +267,17 @@ async function checkViaFeeds(
   }
 
   const items = [...seen.values()];
-  const inserted = await d
-    .insert(posts)
-    .values(
-      items.map((it) => ({
+  const inserted = items.flatMap(
+    (it) =>
+      insertPost(s, {
         researcherSlug: r.slug,
         title: it.title,
         url: it.url,
         publishedAt: it.publishedAt,
         excerpt: it.excerpt,
         isBackfill: isFirstScan,
-      })),
-    )
-    .onConflictDoNothing({ target: posts.url })
-    .returning({
-      id: posts.id,
-      url: posts.url,
-      title: posts.title,
-      publishedAt: posts.publishedAt,
-      excerpt: posts.excerpt,
-    });
+      }) ?? [],
+  );
 
   const cutoff = Date.now() - NOTIFY_MAX_AGE_DAYS * 24 * 60 * 60 * 1000;
   const notifiable: NewPost[] = isFirstScan
@@ -253,7 +303,7 @@ async function checkViaFeeds(
  * rest are still ingested and shown on the site.
  */
 async function checkViaX(
-  d: Db,
+  s: Session,
   r: Researcher,
   isFirstScan: boolean,
 ): Promise<ModeResult> {
@@ -261,10 +311,9 @@ async function checkViaX(
   // A quiet week on X (or nothing freshly indexed) is normal, not an error.
   if (tweets.length === 0) return { ingested: 0, notifiable: [] };
 
-  const inserted = await d
-    .insert(posts)
-    .values(
-      tweets.map((t) => ({
+  const inserted = tweets.flatMap(
+    (t) =>
+      insertPost(s, {
         researcherSlug: r.slug,
         kind: "x",
         title: tweetTitle(t.text),
@@ -272,16 +321,8 @@ async function checkViaX(
         publishedAt: t.publishedAt,
         excerpt: t.text.length > 300 ? t.text.slice(0, 299) + "…" : t.text,
         isBackfill: isFirstScan,
-      })),
-    )
-    .onConflictDoNothing({ target: posts.url })
-    .returning({
-      id: posts.id,
-      url: posts.url,
-      title: posts.title,
-      publishedAt: posts.publishedAt,
-      excerpt: posts.excerpt,
-    });
+      }) ?? [],
+  );
 
   const cutoff = Date.now() - NOTIFY_MAX_AGE_DAYS * 24 * 60 * 60 * 1000;
   const notifiable: NewPost[] = isFirstScan
@@ -313,13 +354,13 @@ async function checkViaX(
  * jump in links (site redesign) collapses into one generic notification.
  */
 async function checkViaPage(
-  d: Db,
+  s: Session,
   r: Researcher,
   isFirstScan: boolean,
   prevLinksJson: string | null,
 ): Promise<ModeResult> {
   if (r.slug === "anthropic-alignment") {
-    return checkAlignmentPages(d, r, isFirstScan, prevLinksJson);
+    return checkAlignmentPages(s, r, isFirstScan, prevLinksJson);
   }
 
   const page = r.pageUrl ?? r.blogUrl;
@@ -357,22 +398,18 @@ async function checkViaPage(
     for (const link of newLinks) {
       const meta = await fetchTitleAndDescription(link);
       const title = meta.title ?? `New on ${r.blogName}`;
-      const inserted = await d
-        .insert(posts)
-        .values({
-          researcherSlug: r.slug,
-          title,
-          url: link,
-          publishedAt: new Date(),
-          excerpt: meta.description,
-          isBackfill: false,
-        })
-        .onConflictDoNothing({ target: posts.url })
-        .returning({ id: posts.id });
-      if (inserted.length > 0) {
+      const inserted = insertPost(s, {
+        researcherSlug: r.slug,
+        title,
+        url: link,
+        publishedAt: new Date(),
+        excerpt: meta.description,
+        isBackfill: false,
+      });
+      if (inserted) {
         ingested++;
         notifiable.push({
-          postId: inserted[0].id,
+          postId: inserted.id,
           researcher: r,
           kind: "blog",
           title,
@@ -387,22 +424,18 @@ async function checkViaPage(
     // one generic pointer, idempotent per day via the dated URL.
     const today = new Date().toISOString().slice(0, 10);
     const url = `${r.blogUrl}#update-${today}`;
-    const inserted = await d
-      .insert(posts)
-      .values({
-        researcherSlug: r.slug,
-        title: `New activity on ${r.blogName}`,
-        url,
-        publishedAt: new Date(),
-        excerpt: `${newLinks.length} new links appeared since the last daily check — visit the blog to see what's new.`,
-        isBackfill: false,
-      })
-      .onConflictDoNothing({ target: posts.url })
-      .returning({ id: posts.id });
-    if (inserted.length > 0) {
+    const inserted = insertPost(s, {
+      researcherSlug: r.slug,
+      title: `New activity on ${r.blogName}`,
+      url,
+      publishedAt: new Date(),
+      excerpt: `${newLinks.length} new links appeared since the last daily check — visit the blog to see what's new.`,
+      isBackfill: false,
+    });
+    if (inserted) {
       ingested++;
       notifiable.push({
-        postId: inserted[0].id,
+        postId: inserted.id,
         researcher: r,
         kind: "blog",
         title: `New activity on ${r.blogName}`,
@@ -418,7 +451,7 @@ async function checkViaPage(
 
 /** Use only verified content cards from both Anthropic Alignment Blog indexes. */
 async function checkAlignmentPages(
-  d: Db,
+  s: Session,
   r: Researcher,
   isFirstScan: boolean,
   prevLinksJson: string | null,
@@ -433,19 +466,18 @@ async function checkAlignmentPages(
 
   if (candidates.length) {
     // Check legacy URLs too: an older scan might have stored a URL variant.
-    const existing = await d.select({ url: posts.url }).from(posts)
-      .where(eq(posts.researcherSlug, r.slug));
+    const existing = s.posts.filter((p) => p.researcherSlug === r.slug);
     const recorded = new Set(existing.map(({ url }) => canonicalAlignmentUrl(url)));
     for (const item of candidates) {
       if (recorded.has(item.url)) continue;
       const meta = await fetchTitleAndDescription(item.url);
       const excerpt = meta.description;
-      const [inserted] = await d.insert(posts).values({
+      const inserted = insertPost(s, {
         researcherSlug: r.slug,
         ...item,
         excerpt,
         isBackfill: false,
-      }).onConflictDoNothing({ target: posts.url }).returning({ id: posts.id });
+      });
       if (inserted) {
         notifiable.push({ postId: inserted.id, researcher: r, kind: "blog", ...item, excerpt });
       }
@@ -455,21 +487,29 @@ async function checkAlignmentPages(
   return { ingested: notifiable.length, notifiable, pageHash, pageLinks };
 }
 
-async function upsertState(
-  d: Db,
+function upsertState(
+  s: Session,
   slug: string,
-  values: Partial<typeof feedState.$inferInsert>,
-): Promise<void> {
-  await d
-    .insert(feedState)
-    .values({ slug, ...values })
-    .onConflictDoUpdate({ target: feedState.slug, set: values });
+  values: Partial<Omit<FeedState, "slug">>,
+): void {
+  const row: FeedState = s.feedState.get(slug) ?? {
+    slug,
+    lastCheckedAt: null,
+    lastOkAt: null,
+    lastStatus: null,
+    lastError: null,
+    pageHash: null,
+    pageLinks: null,
+    baselinedAt: null,
+  };
+  Object.assign(row, values);
+  s.feedState.set(slug, row);
 }
 
 // ── Digest ───────────────────────────────────────────────────────────────────
 
 async function buildAndSendDigest(
-  d: Db,
+  s: Session,
   newPosts: NewPost[],
 ): Promise<NonNullable<CheckSummary["digest"]>> {
   // Best-effort AI summaries for the first N posts. Tweets are their own
@@ -490,8 +530,10 @@ async function buildAndSendDigest(
   const summaryByPost = new Map(
     summaries.filter((s) => s.summary).map((s) => [s.postId, s.summary!]),
   );
+  const postById = new Map(s.posts.map((p) => [p.id, p]));
   for (const [postId, summary] of summaryByPost) {
-    await d.update(posts).set({ summary }).where(eq(posts.id, postId));
+    const row = postById.get(postId);
+    if (row) row.summary = summary;
   }
 
   const emailPosts: DigestEmailPost[] = newPosts.map((p) => ({
@@ -510,24 +552,27 @@ async function buildAndSendDigest(
   }));
   const subject = digestSubject(emailPosts);
 
-  const [digestRow] = await d
-    .insert(digests)
-    .values({ subject, postCount: newPosts.length, status: "pending" })
-    .returning({ id: digests.id });
-  await d
-    .update(posts)
-    .set({ digestId: digestRow.id })
-    .where(
-      inArray(
-        posts.id,
-        newPosts.map((p) => p.postId),
-      ),
-    );
+  const digestRow: Digest = {
+    id: newId(),
+    createdAt: new Date(),
+    subject,
+    postCount: newPosts.length,
+    status: "pending",
+    sentCount: 0,
+    error: null,
+  };
+  await updateTable("digests", (rows) => {
+    rows.push(digestRow);
+  });
+  for (const p of newPosts) {
+    const row = postById.get(p.postId);
+    if (row) row.digestId = digestRow.id;
+  }
+  await saveTable("posts", s.posts);
 
-  const subs = await d
-    .select()
-    .from(subscribers)
-    .where(eq(subscribers.active, true));
+  const subs = (await readTable("subscribers", { fresh: true })).filter(
+    (sub) => sub.active,
+  );
 
   let status: string;
   let sentCount = 0;
@@ -540,12 +585,12 @@ async function buildAndSendDigest(
   } else {
     const bodyTemplate = renderDigestHtml(emailPosts);
     const result = await sendEmails(
-      subs.map((s) => ({
-        to: s.email,
+      subs.map((sub) => ({
+        to: sub.email,
         subject,
-        html: bodyTemplate.replaceAll("{{UNSUB_URL}}", unsubscribeUrl(s.token)),
+        html: bodyTemplate.replaceAll("{{UNSUB_URL}}", unsubscribeUrl(sub.token)),
         headers: {
-          "List-Unsubscribe": `<${unsubscribeUrl(s.token)}>`,
+          "List-Unsubscribe": `<${unsubscribeUrl(sub.token)}>`,
           "List-Unsubscribe-Post": "List-Unsubscribe=One-Click",
         },
       })),
@@ -556,10 +601,14 @@ async function buildAndSendDigest(
       sentCount === 0 ? "failed" : sentCount < subs.length ? "partial" : "sent";
   }
 
-  await d
-    .update(digests)
-    .set({ status, sentCount, error: error?.slice(0, 500) })
-    .where(eq(digests.id, digestRow.id));
+  await updateTable("digests", (rows) => {
+    const row = rows.find((g) => g.id === digestRow.id);
+    if (row) {
+      row.status = status;
+      row.sentCount = sentCount;
+      row.error = error?.slice(0, 500) ?? null;
+    }
+  });
 
   return {
     id: digestRow.id,

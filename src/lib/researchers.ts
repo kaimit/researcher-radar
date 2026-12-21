@@ -50,7 +50,8 @@ export const RESEARCHERS: Researcher[] = [
     tags: ["anthropic-current", "openai-alumni"],
     blogName: "colah's blog",
     blogUrl: "https://colah.github.io/",
-    feeds: ["https://colah.github.io/rss.xml"],
+    // rss.xml (and every other feed path) is gone (404 as of 2026-12); watch the index page.
+    feeds: [],
     topics: ["interpretability", "neural networks", "visualization"],
     note: "Defined how a generation visualizes neural networks; founded Distill. Was on OpenAI's Clarity team before co-founding Anthropic.",
     handle: "ch402",
@@ -687,8 +688,10 @@ export const RESEARCHERS: Researcher[] = [
     affiliation: "Ex-OpenAI policy · Eleos AI Research",
     tags: ["openai-alumni"],
     blogName: "Rosie Campbell's Substack",
-    blogUrl: "https://rosiecampbell.substack.com/",
-    feeds: ["https://rosiecampbell.substack.com/feed"],
+    // Moved to a custom domain and became invite-only (feed returns 400, archive redirects
+    // to the welcome page, as of 2026-12). Page-watch notices if it opens up again.
+    blogUrl: "https://www.rosiecampbell.xyz/",
+    feeds: [],
     topics: ["AI welfare", "safety culture", "policy"],
     note: "Ran policy research at OpenAI, left in 2024 to work on AI welfare; now Managing Director at Eleos AI Research.",
     handle: "RosieCampbell",
@@ -893,7 +896,8 @@ export const RESEARCHERS: Researcher[] = [
     tags: ["openai-alumni"],
     blogName: "thinkingmachines.ai",
     blogUrl: "https://thinkingmachines.ai/blog/",
-    feeds: ["https://thinkingmachines.ai/index.xml"],
+    // No feed is published (index.xml and the usual paths 404 as of 2026-12); watch the blog index.
+    feeds: [],
     topics: ["research", "infrastructure", "determinism"],
     note: "Mira Murati's lab (Schulman, Lilian Weng, Zoph, Metz) — 'Defeating Nondeterminism in LLM Inference' etc.",
   },

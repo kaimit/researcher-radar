@@ -1,1 +1,0 @@
-ALTER TABLE "rr_posts" ADD COLUMN "kind" text DEFAULT 'blog' NOT NULL;
