@@ -256,6 +256,16 @@ const normHost = (h: string) => h.replace(/^www\./, "");
 
 const ASSET_RE = /\.(png|jpe?g|gif|svg|ico|css|js|mjs|woff2?|ttf|webp|avif|mp4|mov)$/i;
 
+/**
+ * Hosts whose pages mix post links with churning ones: on a GreaterWrong or
+ * LessWrong profile, co-author and commenter profiles (/users/…) come and go.
+ * Only links whose path matches count as content there.
+ */
+const CONTENT_PATHS: Record<string, RegExp> = {
+  "greaterwrong.com": /^\/posts\//,
+  "lesswrong.com": /^\/posts\//,
+};
+
 export function extractLinks(html: string, pageUrl: string): string[] {
   let host: string;
   try {
@@ -263,6 +273,7 @@ export function extractLinks(html: string, pageUrl: string): string[] {
   } catch {
     return [];
   }
+  const contentPath = CONTENT_PATHS[host];
   const sameHost = new Set<string>();
   const all = new Set<string>();
   const re = /<a\s[^>]*?href\s*=\s*(?:"([^"]*)"|'([^']*)')/gi;
@@ -286,8 +297,10 @@ export function extractLinks(html: string, pageUrl: string): string[] {
       // Pagination links shift whenever content is added — not content.
       if (/[?&](page|offset|start|p)=\d+/i.test(u.search)) continue;
       if (ASSET_RE.test(u.pathname)) continue;
+      const onHost = normHost(u.host) === host;
+      if (contentPath && !(onHost && contentPath.test(u.pathname))) continue;
       all.add(u.toString());
-      if (normHost(u.host) === host) sameHost.add(u.toString());
+      if (onHost) sameHost.add(u.toString());
     } catch {
       // ignore malformed hrefs
     }

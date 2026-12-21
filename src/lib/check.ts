@@ -6,6 +6,9 @@
 // existing posts as backfill (isBackfill = true, no notification). Only posts
 // discovered on later scans notify, and only if published within
 // NOTIFY_MAX_AGE_DAYS (guards against feed glitches resurfacing archives).
+// Tweets use the much shorter X_NOTIFY_MAX_AGE_DAYS: the timeline is read in
+// full every day, so anything older was either seen already or missed during
+// an outage, and is kept on the site without being emailed.
 
 import { canonicalAlignmentUrl, planAlignmentWatch, readAlignmentSnapshot } from "./alignment-watch";
 import { RESEARCHERS, type Researcher } from "./researchers";
@@ -40,6 +43,8 @@ import {
 } from "./email";
 
 const NOTIFY_MAX_AGE_DAYS = 60;
+/** Tweets older than this go on the site but not into the digest. */
+const X_NOTIFY_MAX_AGE_DAYS = 3;
 const MAX_ITEMS_PER_FEED = 30;
 const MAX_AI_SUMMARIES_PER_RUN = 12;
 /** An active poster shouldn't dominate the digest — cap tweets per person per run. */
@@ -298,9 +303,10 @@ async function checkViaFeeds(
 }
 
 /**
- * X posts via Brave discovery + fxtwitter full text (see lib/x.ts). New
- * tweets are capped at MAX_NOTIFIABLE_TWEETS per run for the digest; the
- * rest are still ingested and shown on the site.
+ * X posts from the profile timeline (see lib/x.ts for the fallback tiers).
+ * New tweets from the last X_NOTIFY_MAX_AGE_DAYS are capped at
+ * MAX_NOTIFIABLE_TWEETS per run for the digest; the rest are still ingested
+ * and shown on the site.
  */
 async function checkViaX(
   s: Session,
@@ -324,7 +330,7 @@ async function checkViaX(
       }) ?? [],
   );
 
-  const cutoff = Date.now() - NOTIFY_MAX_AGE_DAYS * 24 * 60 * 60 * 1000;
+  const cutoff = Date.now() - X_NOTIFY_MAX_AGE_DAYS * 24 * 60 * 60 * 1000;
   const notifiable: NewPost[] = isFirstScan
     ? []
     : inserted
