@@ -1,4 +1,5 @@
 import { XMLParser } from "fast-xml-parser";
+import { egressFetch } from "./egress";
 
 export interface FeedItem {
   title: string;
@@ -13,7 +14,7 @@ export interface ParsedFeed {
 }
 
 const UA =
-  "ResearcherRadar/1.0 (+https://researcher-radar.vercel.app; feed reader)";
+  "ResearcherRadar/1.0 (+https://researcherdigest.com; feed reader)";
 
 // greaterwrong.com rate-limits concurrent hits (429); serialize requests to it
 // with a polite gap. Other hosts fetch freely in parallel.
@@ -30,23 +31,16 @@ export async function fetchText(
   timeoutMs = 20_000,
 ): Promise<{ status: number; text: string; finalUrl: string }> {
   return throttleForHost(url, async () => {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), timeoutMs);
-    try {
-      const res = await fetch(url, {
-        signal: controller.signal,
-        redirect: "follow",
-        headers: {
-          "user-agent": UA,
-          accept:
-            "application/rss+xml, application/atom+xml, application/xml, text/xml, text/html;q=0.9, */*;q=0.8",
-        },
-      });
-      const text = await res.text();
-      return { status: res.status, text, finalUrl: res.url || url };
-    } finally {
-      clearTimeout(timer);
-    }
+    const res = await egressFetch(url, {
+      timeoutMs,
+      headers: {
+        "user-agent": UA,
+        accept:
+          "application/rss+xml, application/atom+xml, application/xml, text/xml, text/html;q=0.9, */*;q=0.8",
+      },
+    });
+    const text = await res.text();
+    return { status: res.status, text, finalUrl: res.url || url };
   });
 }
 

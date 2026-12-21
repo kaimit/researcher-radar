@@ -9,6 +9,11 @@
 //      (only indexed tweets) but has worked in production for other radars.
 //
 // No key is required for tiers 1–2; tier 3 needs BRAVE_API_KEY.
+//
+// All of these hosts are unreachable from cn-beijing, so egressFetch sends them through
+// the relay in ap-southeast-1 (see lib/egress.ts).
+
+import { egressFetch } from "./egress";
 
 export interface XPost {
   id: string;
@@ -35,9 +40,9 @@ interface SynTweet {
 }
 
 async function viaSyndication(handle: string): Promise<XPost[]> {
-  const res = await fetch(
+  const res = await egressFetch(
     `https://syndication.twitter.com/srv/timeline-profile/screen-name/${handle}?showReplies=false`,
-    { headers: { "user-agent": UA }, signal: AbortSignal.timeout(20_000), cache: "no-store" },
+    { headers: { "user-agent": UA }, timeoutMs: 20_000 },
   );
   if (!res.ok) throw new Error(`syndication HTTP ${res.status}`);
   const html = await res.text();
@@ -81,10 +86,9 @@ interface FxTweet {
 
 async function fetchTweet(id: string): Promise<FxTweet | null> {
   try {
-    const res = await fetch(`https://api.fxtwitter.com/i/status/${id}`, {
+    const res = await egressFetch(`https://api.fxtwitter.com/i/status/${id}`, {
       headers: { "user-agent": "researcher-radar/0.1" },
-      signal: AbortSignal.timeout(10_000),
-      cache: "no-store",
+      timeoutMs: 10_000,
     });
     if (!res.ok) return null;
     const json = (await res.json()) as { code?: number; tweet?: FxTweet };
@@ -115,10 +119,9 @@ async function enrichIds(handle: string, ids: string[]): Promise<XPost[]> {
 // ── Tier 2: jina reader ──────────────────────────────────────────────────────
 
 async function viaJina(handle: string): Promise<XPost[]> {
-  const res = await fetch(`https://r.jina.ai/https://x.com/${handle}`, {
+  const res = await egressFetch(`https://r.jina.ai/https://x.com/${handle}`, {
     headers: { "user-agent": UA },
-    signal: AbortSignal.timeout(45_000),
-    cache: "no-store",
+    timeoutMs: 45_000,
   });
   if (!res.ok) throw new Error(`jina HTTP ${res.status}`);
   const md = await res.text();
@@ -144,13 +147,12 @@ async function viaBrave(handle: string): Promise<XPost[]> {
   if (!process.env.BRAVE_API_KEY) throw new Error("no BRAVE_API_KEY");
   const urls = await throttledBrave(async () => {
     const params = new URLSearchParams({ q: `site:x.com/${handle}`, count: "20" });
-    const res = await fetch(`https://api.search.brave.com/res/v1/web/search?${params}`, {
+    const res = await egressFetch(`https://api.search.brave.com/res/v1/web/search?${params}`, {
       headers: {
         Accept: "application/json",
         "X-Subscription-Token": process.env.BRAVE_API_KEY ?? "",
       },
-      signal: AbortSignal.timeout(20_000),
-      cache: "no-store",
+      timeoutMs: 20_000,
     });
     if (!res.ok) throw new Error(`Brave HTTP ${res.status}`);
     const json = (await res.json()) as { web?: { results?: { url: string }[] } };

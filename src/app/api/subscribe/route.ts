@@ -1,8 +1,6 @@
 import { randomBytes } from "node:crypto";
-import { eq } from "drizzle-orm";
 import { z } from "zod";
-import { db } from "@/lib/db";
-import { subscribers } from "@/lib/db/schema";
+import { newId, updateTable } from "@/lib/store";
 import {
   emailEnabled,
   renderWelcomeHtml,
@@ -33,27 +31,33 @@ export async function POST(request: Request) {
   }
   const { email } = parsed.data;
 
-  const d = await db();
-  const existing = (
-    await d.select().from(subscribers).where(eq(subscribers.email, email)).limit(1)
-  )[0];
-
-  let token: string;
-  let isNew = false;
-  if (!existing) {
-    token = randomBytes(24).toString("base64url");
-    await d.insert(subscribers).values({ email, token, active: true });
-    isNew = true;
-  } else if (!existing.active) {
-    token = randomBytes(24).toString("base64url");
-    await d
-      .update(subscribers)
-      .set({ active: true, token, unsubscribedAt: null })
-      .where(eq(subscribers.id, existing.id));
-    isNew = true;
-  } else {
-    token = existing.token;
-  }
+  const { token, isNew } = await updateTable(
+    "subscribers",
+    (rows) => {
+      const existing = rows.find((s) => s.email === email);
+      if (!existing) {
+        const token = randomBytes(24).toString("base64url");
+        rows.push({
+          id: newId(),
+          email,
+          token,
+          active: true,
+          createdAt: new Date(),
+          unsubscribedAt: null,
+        });
+        return { token, isNew: true };
+      }
+      if (!existing.active) {
+        existing.token = randomBytes(24).toString("base64url");
+        existing.active = true;
+        existing.unsubscribedAt = null;
+        return { token: existing.token, isNew: true };
+      }
+      return { token: existing.token, isNew: false };
+    },
+    // Already-active subscribers change nothing: skip the write.
+    (r) => r.isNew,
+  );
 
   // Welcome email is best-effort; subscription stands regardless.
   if (isNew && emailEnabled()) {

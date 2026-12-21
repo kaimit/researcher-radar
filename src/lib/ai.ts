@@ -1,21 +1,12 @@
-import Anthropic from "@anthropic-ai/sdk";
+import Anthropic, { arkEnabled } from "./ark";
 import { fetchText, stripHtml } from "./feeds";
 
-// Only honor ANTHROPIC_MODEL if it's actually a Claude model id. Developer
-// machines may export gateway-specific values meant for other tooling; those
-// 404 against the real API.
-const MODEL = process.env.ANTHROPIC_MODEL?.startsWith("claude-")
-  ? process.env.ANTHROPIC_MODEL
-  : "claude-haiku-4-5-20251001";
-
 export function aiEnabled(): boolean {
-  return Boolean(process.env.ANTHROPIC_API_KEY);
+  return arkEnabled();
 }
 
 function client(): Anthropic {
-  // Pin the official endpoint: shell profiles on dev machines may export
-  // ANTHROPIC_BASE_URL for an internal gateway that our key doesn't work with.
-  return new Anthropic({ baseURL: "https://api.anthropic.com" });
+  return new Anthropic();
 }
 
 /**
@@ -45,7 +36,6 @@ export async function summarizePost(input: {
     if (!content) return null;
 
     const res = await client().messages.create({
-      model: MODEL,
       max_tokens: 200,
       system:
         "You write one-to-two sentence summaries of blog posts for a daily digest read by people who follow frontier-AI researchers. Plain prose, max 45 words, no preamble, no 'this post' or 'the author' — start with the substance itself.",

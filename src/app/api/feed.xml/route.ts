@@ -1,6 +1,4 @@
-import { desc, eq } from "drizzle-orm";
-import { db } from "@/lib/db";
-import { posts } from "@/lib/db/schema";
+import { readTable } from "@/lib/store";
 import { getResearcher } from "@/lib/researchers";
 import { siteUrl } from "@/lib/email";
 
@@ -17,13 +15,10 @@ function esc(s: string): string {
 // Aggregated RSS of everything the radar picks up — for people who'd rather
 // follow by feed reader than email.
 export async function GET() {
-  const d = await db();
-  const rows = await d
-    .select()
-    .from(posts)
-    .where(eq(posts.isBackfill, false))
-    .orderBy(desc(posts.firstSeenAt))
-    .limit(50);
+  const rows = (await readTable("posts"))
+    .filter((p) => !p.isBackfill)
+    .sort((a, b) => b.firstSeenAt.getTime() - a.firstSeenAt.getTime())
+    .slice(0, 50);
 
   const items = rows
     .map((p) => {

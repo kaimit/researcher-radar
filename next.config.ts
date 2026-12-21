@@ -12,8 +12,6 @@ const nextConfig: NextConfig = {
   async redirects() {
     return [{ source: "/security.txt", destination: "/.well-known/security.txt", permanent: true }];
   },
-  // PGlite (local dev database) ships WASM assets that must not be bundled
-  serverExternalPackages: ["@electric-sql/pglite"],
 };
 
 export default nextConfig;

@@ -1,7 +1,5 @@
-import { eq } from "drizzle-orm";
 import Link from "next/link";
-import { db } from "@/lib/db";
-import { subscribers } from "@/lib/db/schema";
+import { updateTable } from "@/lib/store";
 
 export const dynamic = "force-dynamic";
 
@@ -15,13 +13,18 @@ export default async function UnsubscribePage({
   let result: "done" | "invalid" = "invalid";
   if (token) {
     try {
-      const d = await db();
-      const rows = await d
-        .update(subscribers)
-        .set({ active: false, unsubscribedAt: new Date() })
-        .where(eq(subscribers.token, token))
-        .returning({ id: subscribers.id });
-      if (rows.length > 0) result = "done";
+      const found = await updateTable(
+        "subscribers",
+        (rows) => {
+          const row = rows.find((s) => s.token === token);
+          if (!row) return false;
+          row.active = false;
+          row.unsubscribedAt = new Date();
+          return true;
+        },
+        (found) => found,
+      );
+      if (found) result = "done";
     } catch {
       result = "invalid";
     }

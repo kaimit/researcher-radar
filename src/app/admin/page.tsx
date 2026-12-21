@@ -1,7 +1,5 @@
-import { desc, eq, isNotNull, sql } from "drizzle-orm";
 import { Mail, Radar, Users } from "lucide-react";
-import { db } from "@/lib/db";
-import { digests, feedState, posts, subscribers } from "@/lib/db/schema";
+import { maxDate, readTable } from "@/lib/store";
 
 export const dynamic = "force-dynamic";
 
@@ -13,7 +11,7 @@ export default async function AdminPage({
 }) {
   const { key } = await searchParams;
   const secret = process.env.CRON_SECRET;
-  if (process.env.VERCEL && (!secret || key !== secret)) {
+  if ((process.env.VERCEL || process.env.NODE_ENV === "production") && (!secret || key !== secret)) {
     return (
       <main className="mx-auto max-w-xl px-4 py-24 text-center">
         <h1 className="text-xl font-bold">Nothing here.</h1>
@@ -24,36 +22,27 @@ export default async function AdminPage({
     );
   }
 
-  const d = await db();
-  const subs = await d
-    .select()
-    .from(subscribers)
-    .orderBy(subscribers.createdAt);
-  const recentDigests = await d
-    .select()
-    .from(digests)
-    .orderBy(desc(digests.createdAt))
-    .limit(12);
-  const [postStats] = await d
-    .select({
-      total: sql<number>`count(*)::int`,
-      tweets: sql<number>`count(*) filter (where ${posts.kind} = 'x')::int`,
-    })
-    .from(posts);
-  const [delivery] = await d
-    .select({
-      digests: sql<number>`count(*)::int`,
-      emails: sql<number>`coalesce(sum(${digests.sentCount}),0)::int`,
-    })
-    .from(digests)
-    .where(sql`${digests.status} in ('sent','partial')`);
-  const unhealthy = await d
-    .select()
-    .from(feedState)
-    .where(isNotNull(feedState.lastError));
-  const [checked] = await d
-    .select({ t: sql<string | null>`max(${feedState.lastCheckedAt})` })
-    .from(feedState);
+  const [allSubs, allDigests, allPosts, states] = await Promise.all([
+    readTable("subscribers"),
+    readTable("digests"),
+    readTable("posts"),
+    readTable("feed_state"),
+  ]);
+  const subs = allSubs.sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime());
+  const recentDigests = [...allDigests]
+    .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime())
+    .slice(0, 12);
+  const postStats = {
+    total: allPosts.length,
+    tweets: allPosts.filter((p) => p.kind === "x").length,
+  };
+  const delivered = allDigests.filter((g) => g.status === "sent" || g.status === "partial");
+  const delivery = {
+    digests: delivered.length,
+    emails: delivered.reduce((n, g) => n + g.sentCount, 0),
+  };
+  const unhealthy = states.filter((s) => s.lastError != null);
+  const lastChecked = maxDate(states.map((s) => s.lastCheckedAt));
 
   const active = subs.filter((s) => s.active);
 
@@ -64,15 +53,15 @@ export default async function AdminPage({
       </h1>
       <p className="mb-8 mt-1 text-[13px] text-faint">
         Private view — the URL key is your CRON_SECRET. Last check:{" "}
-        {checked?.t ? new Date(checked.t).toISOString().replace("T", " ").slice(0, 16) + " UTC" : "never"}
+        {lastChecked ? lastChecked.toISOString().replace("T", " ").slice(0, 16) + " UTC" : "never"}
       </p>
 
       <div className="mb-10 grid grid-cols-2 gap-3 sm:grid-cols-4">
         {[
           { label: "Active subscribers", value: active.length },
-          { label: "Digests delivered", value: delivery?.digests ?? 0 },
-          { label: "Emails delivered", value: delivery?.emails ?? 0 },
-          { label: "Posts indexed", value: `${postStats?.total ?? 0} (${postStats?.tweets ?? 0} tweets)` },
+          { label: "Digests delivered", value: delivery.digests },
+          { label: "Emails delivered", value: delivery.emails },
+          { label: "Posts indexed", value: `${postStats.total} (${postStats.tweets} tweets)` },
         ].map((s) => (
           <div key={s.label} className="rounded-xl border border-line bg-surface p-4">
             <p className="text-[22px] font-bold text-ink">{s.value}</p>
